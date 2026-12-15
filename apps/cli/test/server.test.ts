@@ -50,11 +50,13 @@ const makeStubVeniceClient = (
 
 const makeTestServerLayer = (
   stubClient: Layer.Layer<HttpClient.HttpClient>,
-  authToken?: string
+  authToken?: string,
+  timeoutMs?: number
 ) => {
   const veniceLayer = VeniceHttpClientLive({
     apiKey: Redacted.make("venice-live-secret-not-leaked"),
     baseUrl: "https://api.venice.test/api/v1",
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
   }).pipe(Layer.provide(stubClient));
   const cacheLayer = QuotaCacheLive(policy).pipe(Layer.provide(veniceLayer));
   const serverRoutes = HttpRouter.serve(
@@ -149,6 +151,54 @@ describe("HTTP quota server", () => {
         expect(text).not.toContain("venice-live-secret-not-leaked");
       }).pipe(Effect.provide(serverLayer));
     })
+  );
+
+  it.live(
+    "times out stalled response bodies and recovers on the next healthy poll",
+    () =>
+      Effect.gen(function* testStalledBodyRecovery() {
+        let stall = true;
+        const stub = makeStubVeniceClient(() => {
+          if (stall) {
+            const neverEnding = new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('{"data":'));
+              },
+            });
+
+            return new Response(neverEnding, {
+              headers: { "content-type": "application/json" },
+              status: 200,
+            });
+          }
+
+          return Response.json(
+            {
+              data: {
+                accessPermitted: true,
+                balances: { BUNDLED_CREDITS: 180, DIEM: 0, USD: 0 },
+              },
+            },
+            { status: 200 }
+          );
+        });
+        const serverLayer = makeTestServerLayer(stub, undefined, 80);
+
+        return yield* Effect.gen(function* runStalledBodyChecks() {
+          const client = yield* HttpClient.HttpClient;
+          const first = yield* client.get("/usage/venice");
+
+          expect(first.status).toBe(502);
+
+          stall = false;
+          const recovered = yield* client.get("/usage/venice");
+
+          expect(recovered.status).toBe(200);
+          const body = yield* decodeT3(yield* recovered.json);
+
+          expect(body.accounts[0]?.windows[0]?.usedPercent).toBe(20);
+        }).pipe(Effect.provide(serverLayer));
+      })
   );
 });
 

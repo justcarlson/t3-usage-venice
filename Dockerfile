@@ -28,7 +28,7 @@ LABEL org.opencontainers.image.title="t3-usage-venice" \
       org.opencontainers.image.licenses="MIT"
 
 ENV NODE_ENV=production \
-    HOST=127.0.0.1 \
+    HOST=0.0.0.0 \
     PORT=8787 \
     QUOTA_PATH=/usage/venice
 

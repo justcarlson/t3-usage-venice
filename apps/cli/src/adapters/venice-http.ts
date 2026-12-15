@@ -1,3 +1,7 @@
+import type {
+  VeniceBillingBalanceResponse,
+  VeniceRateLimitsResponse,
+} from "@t3-usage-venice/core";
 import {
   normalizeVeniceSnapshot,
   VeniceAuthError,
@@ -6,10 +10,6 @@ import {
   VeniceDecodeError,
   VeniceRateLimitsResponseSchema,
   VeniceRequestError,
-} from "@t3-usage-venice/core";
-import type {
-  VeniceBillingBalanceResponse,
-  VeniceRateLimitsResponse,
 } from "@t3-usage-venice/core";
 import { Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
@@ -28,7 +28,7 @@ const decodeBillingBalance = Schema.decodeUnknownEffect(
   VeniceBillingBalanceResponseSchema
 );
 
-const executeGetJson = Effect.fn("VeniceHttp.getJson")(function* executeGetJson(
+const executeGetJson = Effect.fn("VeniceHttp.getJson")(function* runGetJson(
   client: HttpClient.HttpClient,
   url: string,
   token: Redacted.Redacted,
@@ -39,43 +39,52 @@ const executeGetJson = Effect.fn("VeniceHttp.getJson")(function* executeGetJson(
     HttpClientRequest.bearerToken(Redacted.value(token))
   );
 
-  const response = yield* client.execute(request).pipe(
-    Effect.timeout(Duration.millis(timeoutMs)),
-    Effect.mapError((cause) => {
-      if (cause._tag === "TimeoutError") {
-        return new VeniceRequestError({
-          message: `Venice request timed out after ${String(timeoutMs)}ms.`,
-        });
-      }
+  const attempt = Effect.gen(function* fetchAndReadBody() {
+    const response = yield* client.execute(request).pipe(
+      Effect.tapError((cause) => Effect.logDebug(cause)),
+      Effect.mapError(
+        () =>
+          new VeniceRequestError({
+            message: "Venice HTTP request failed.",
+          })
+      )
+    );
 
-      return new VeniceRequestError({
-        message: "Venice HTTP request failed.",
+    if (response.status === 401 || response.status === 403) {
+      return yield* new VeniceAuthError({
+        message: `Venice rejected the API key with HTTP ${String(response.status)}.`,
+        status: response.status,
       });
+    }
+
+    if (response.status < 200 || response.status >= 300) {
+      return yield* new VeniceRequestError({
+        message: `Venice returned HTTP ${String(response.status)}.`,
+        status: response.status,
+      });
+    }
+
+    return yield* response.json.pipe(
+      Effect.tapError((cause) => Effect.logError(cause)),
+      Effect.mapError(
+        () =>
+          new VeniceDecodeError({
+            message: "Venice returned a non-JSON response body.",
+          })
+      )
+    );
+  });
+
+  return yield* attempt.pipe(
+    Effect.timeoutOrElse({
+      duration: Duration.millis(timeoutMs),
+      orElse: () =>
+        Effect.fail(
+          new VeniceRequestError({
+            message: `Venice request timed out after ${String(timeoutMs)}ms.`,
+          })
+        ),
     })
-  );
-
-  if (response.status === 401 || response.status === 403) {
-    return yield* new VeniceAuthError({
-      status: response.status,
-      message: `Venice rejected the API key with HTTP ${String(response.status)}.`,
-    });
-  }
-
-  if (response.status < 200 || response.status >= 300) {
-    return yield* new VeniceRequestError({
-      status: response.status,
-      message: `Venice returned HTTP ${String(response.status)}.`,
-    });
-  }
-
-  return yield* response.json.pipe(
-    Effect.tapError((cause) => Effect.logError(cause)),
-    Effect.mapError(
-      () =>
-        new VeniceDecodeError({
-          message: "Venice returned a non-JSON response body.",
-        })
-    )
   );
 });
 
@@ -144,7 +153,7 @@ export const VeniceHttpClientLive = (config: VeniceHttpConfig) =>
       });
 
       const fetchSnapshot = Effect.fn("VeniceHttp.fetchSnapshot")(
-        function* fetchSnapshot() {
+        function* loadSnapshot() {
           const [rateLimits, billingBalance] = yield* Effect.all([
             fetchRateLimits(),
             fetchOptionalBillingBalance(),
