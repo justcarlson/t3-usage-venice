@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Schema } from "effect";
 
 import {
+  computeMonthlyCycleWindow,
   computeT3Quota,
   EMPTY_HIGH_WATER_MARKS,
   normalizeVeniceSnapshot,
@@ -38,8 +39,13 @@ describe("computeT3Quota", () => {
 
     const quota = computeT3Quota(
       snapshot,
-      { ...basePolicy, providerInstanceId: "opencode" },
-      EMPTY_HIGH_WATER_MARKS
+      {
+        ...basePolicy,
+        bundledResetAnchor: "2026-01-15T00:00:00Z",
+        providerInstanceId: "opencode",
+      },
+      EMPTY_HIGH_WATER_MARKS,
+      Date.parse("2026-01-20T12:00:00Z")
     );
     const parsed = decodeT3(quota);
 
@@ -50,8 +56,10 @@ describe("computeT3Quota", () => {
       {
         id: "bundled-credits",
         kind: "monthly",
-        label: "Bundled credits ($191.15 / $225.00 left)",
+        label: "Bundled credits ($191.15 / $225.00)",
+        resetsAt: "2026-02-15T00:00:00.000Z",
         usedPercent: 15.05,
+        windowDurationMins: 44_640,
       },
     ]);
   });
@@ -85,9 +93,9 @@ describe("computeT3Quota", () => {
     const q2 = computeT3Quota(second, policyWithoutCap, hw2);
 
     expect(q2.accounts[0]?.windows[0]?.usedPercent).toBe(25);
-    expect(q2.accounts[0]?.windows[0]?.label).toBe(
-      "Bundled credits ($75.00 left)"
-    );
+    expect(q2.accounts[0]?.windows[0]?.label).toBe("Bundled credits ($75.00)");
+    expect(q2.accounts[0]?.windows[0]?.resetsAt).toBeUndefined();
+    expect(q2.accounts[0]?.windows[0]?.windowDurationMins).toBeUndefined();
   });
 
   it("combines billing/balance diemEpochAllocation with nextEpochBegins", () => {
@@ -129,14 +137,15 @@ describe("computeT3Quota", () => {
       {
         id: "diem-epoch",
         kind: "session",
-        label: "DIEM epoch (90.50 / 100.00 left)",
+        label: "DIEM epoch (90.50 / 100.00)",
         resetsAt: "2026-12-16T00:00:00.000Z",
         usedPercent: 9.5,
+        windowDurationMins: 1440,
       },
       {
         id: "usd-balance",
         kind: "other",
-        label: "USD balance ($25.00 / $50.00 left)",
+        label: "USD balance ($25.00 / $50.00)",
         usedPercent: 50,
       },
     ]);
@@ -170,5 +179,44 @@ describe("computeT3Quota", () => {
         usedPercent: 100,
       },
     ]);
+  });
+
+  it("rolls monthly reset anchors across month boundaries with end-of-month clamping", () => {
+    expect(
+      computeMonthlyCycleWindow(
+        "2026-01-31T06:30:00Z",
+        Date.parse("2026-02-15T00:00:00Z")
+      )
+    ).toEqual({
+      resetsAt: "2026-02-28T06:30:00.000Z",
+      windowDurationMins: 28 * 1440,
+    });
+
+    expect(
+      computeMonthlyCycleWindow(
+        "2026-01-31T06:30:00Z",
+        Date.parse("2026-02-28T06:30:00Z")
+      )
+    ).toEqual({
+      resetsAt: "2026-03-31T06:30:00.000Z",
+      windowDurationMins: 31 * 1440,
+    });
+
+    expect(
+      computeMonthlyCycleWindow(
+        "2026-05-15T00:00:00Z",
+        Date.parse("2026-04-20T00:00:00Z")
+      )
+    ).toEqual({
+      resetsAt: "2026-05-15T00:00:00.000Z",
+      windowDurationMins: 30 * 1440,
+    });
+
+    expect(
+      computeMonthlyCycleWindow(
+        "invalid-date",
+        Date.parse("2026-04-20T00:00:00Z")
+      )
+    ).toBeUndefined();
   });
 });

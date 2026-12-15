@@ -1,6 +1,6 @@
 import { ConfigError } from "@t3-usage-venice/core";
 import type { QuotaPolicyConfig } from "@t3-usage-venice/core";
-import { Config, Effect, FileSystem, Option, Redacted } from "effect";
+import { Config, DateTime, Effect, FileSystem, Option, Redacted } from "effect";
 
 export interface RuntimeConfig {
   readonly veniceApiKey: Redacted.Redacted;
@@ -45,6 +45,26 @@ const optionalEnvPositiveNumber = Effect.fnUntraced(
     }
 
     return parsed;
+  }
+);
+
+const optionalEnvIsoTimestamp = Effect.fnUntraced(
+  function* optionalEnvIsoTimestamp(name: string) {
+    const raw = yield* optionalEnvString(name);
+
+    if (raw === undefined) {
+      return;
+    }
+
+    const parsed = DateTime.make(raw);
+
+    if (Option.isNone(parsed)) {
+      return yield* new ConfigError({
+        message: `${name} must be a valid ISO-8601 timestamp.`,
+      });
+    }
+
+    return DateTime.formatIso(parsed.value);
   }
 );
 
@@ -202,6 +222,9 @@ export const loadRuntimeConfig = Effect.fn("config.loadRuntimeConfig")(
     const bundledCreditsCap = yield* optionalEnvPositiveNumber(
       "VENICE_BUNDLED_CREDITS_CAP"
     );
+    const bundledResetAnchor = yield* optionalEnvIsoTimestamp(
+      "VENICE_BUNDLED_RESET_ANCHOR"
+    );
     const diemCap = yield* optionalEnvPositiveNumber("VENICE_DIEM_CAP");
     const usdCap = yield* optionalEnvPositiveNumber("VENICE_USD_CAP");
 
@@ -210,6 +233,7 @@ export const loadRuntimeConfig = Effect.fn("config.loadRuntimeConfig")(
       accountLabel,
       ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
       ...(bundledCreditsCap === undefined ? {} : { bundledCreditsCap }),
+      ...(bundledResetAnchor === undefined ? {} : { bundledResetAnchor }),
       ...(diemCap === undefined ? {} : { diemCap }),
       ...(usdCap === undefined ? {} : { usdCap }),
       cacheTtlMs: cacheTtlSeconds * 1000,

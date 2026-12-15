@@ -20,8 +20,10 @@ T3 Code supports generic HTTP quota sources (`Settings → Providers → Usage p
         {
           "id": "bundled-credits",
           "kind": "monthly",
-          "label": "Bundled credits ($191.15 / $225.00 left)",
-          "usedPercent": 15.05
+          "label": "Bundled credits ($191.15 / $225.00)",
+          "usedPercent": 15.05,
+          "resetsAt": "2026-02-15T00:00:00.000Z",
+          "windowDurationMins": 44640
         }
       ]
     }
@@ -70,6 +72,7 @@ Every environment variable is declared in [.env.schema](.env.schema).
 | `VENICE_ACCOUNT_LABEL` | `Venice AI` | Account `label` in T3 response |
 | `T3_PROVIDER_INSTANCE_ID` | unset | Optional T3 `providerInstanceId` to also attach windows in chat |
 | `VENICE_BUNDLED_CREDITS_CAP` | unset | Plan bundled credit cap in USD (e.g. `225` for Max, `75` for Pro Plus); unset uses session high-water mark |
+| `VENICE_BUNDLED_RESET_ANCHOR` | unset | Optional ISO-8601 timestamp anchoring the monthly billing reset cycle (emits `resetsAt` and exact `windowDurationMins` for countdowns and pace markers) |
 | `VENICE_DIEM_CAP` | unset | Optional DIEM epoch cap when no Admin key is provided |
 | `VENICE_USD_CAP` | unset | Optional USD prepaid budget cap |
 
