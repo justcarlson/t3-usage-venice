@@ -1,0 +1,26 @@
+{
+  "name": "@t3-usage-venice/cli",
+  "version": "0.1.0",
+  "private": true,
+  "bin": {
+    "t3-usage-venice": "./bin/t3-usage-venice"
+  },
+  "type": "module",
+  "scripts": {
+    "typecheck": "effect-tsrs diagnostics --project tsconfig.json --strict --type-check",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@effect/platform-node": "4.2.0",
+    "@t3-usage-venice/capability": "workspace:*",
+    "@t3-usage-venice/core": "workspace:*",
+    "effect": "4.2.0"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.2.0",
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

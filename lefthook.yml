@@ -1,0 +1,6 @@
+pre-commit:
+  parallel: false
+  commands:
+    format:
+      glob: "*.{ts,json,md,yml,yaml}"
+      run: pnpm exec oxfmt --check {staged_files}
