@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "allowedUnstableApis": ["effect/FileSystem", "effect/Path"]
+      }
+    ]
+  },
+  "include": ["*.config.ts", "scripts/*.ts", "tools/oxlint/**/*.ts"],
+  "exclude": ["node_modules", "dist", ".turbo"]
+}

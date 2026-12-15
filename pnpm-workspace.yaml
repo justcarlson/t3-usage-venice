@@ -1,0 +1,10 @@
+verifyDepsBeforeRun: error
+
+packages:
+  - "apps/*"
+  - "packages/*"
+
+allowBuilds:
+  lefthook: true
+  ultracite: false
+  varlock: false
