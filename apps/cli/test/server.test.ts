@@ -220,6 +220,7 @@ describe("loadRuntimeConfig", () => {
           T3_PROVIDER_INSTANCE_ID: "opencode",
           VENICE_API_KEY_FILE: keyFile,
           VENICE_BUNDLED_CREDITS_CAP: "225",
+          VENICE_BUNDLED_RESET_ANCHOR: "2026-01-15T00:00:00Z",
         },
       });
 
@@ -235,6 +236,9 @@ describe("loadRuntimeConfig", () => {
       ).toBe("bearer-from-file");
       expect(runtime.quotaPath).toBe("/usage/venice");
       expect(runtime.policy.bundledCreditsCap).toBe(225);
+      expect(runtime.policy.bundledResetAnchor).toBe(
+        "2026-01-15T00:00:00.000Z"
+      );
       expect(runtime.policy.providerInstanceId).toBe("opencode");
     }).pipe(Effect.provide(NodeServices.layer))
   );

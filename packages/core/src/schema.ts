@@ -76,6 +76,9 @@ export const T3QuotaWindowSchema = Schema.Struct({
     Schema.isBetween({ minimum: 0, maximum: 100 })
   ),
   resetsAt: Schema.optional(Schema.NonEmptyString),
+  windowDurationMins: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThan(0))
+  ),
 });
 
 export type T3QuotaWindow = Schema.Schema.Type<typeof T3QuotaWindowSchema>;
@@ -101,6 +104,7 @@ export const QuotaPolicyConfigSchema = Schema.Struct({
   accountLabel: Schema.String,
   providerInstanceId: Schema.optional(Schema.String),
   bundledCreditsCap: Schema.optional(Schema.Finite),
+  bundledResetAnchor: Schema.optional(Schema.NonEmptyString),
   diemCap: Schema.optional(Schema.Finite),
   usdCap: Schema.optional(Schema.Finite),
   cacheTtlMs: Schema.Finite,

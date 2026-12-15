@@ -1,3 +1,5 @@
+import { DateTime, Option } from "effect";
+
 import type {
   HighWaterMarks,
   QuotaPolicyConfig,
@@ -40,9 +42,9 @@ const validIsoTimestamp = (
     return undefined;
   }
 
-  const parsed = Date.parse(trimmed);
+  const parsed = DateTime.make(trimmed);
 
-  return Number.isFinite(parsed) ? trimmed : undefined;
+  return Option.isSome(parsed) ? trimmed : undefined;
 };
 
 const roundTwo = (value: number): number => Math.round(value * 100) / 100;
@@ -107,9 +109,99 @@ export const updateHighWaterMarks = (
   usd: Math.max(previous.usd, snapshot.usd),
 });
 
+const MINUTES_PER_MS = 60_000;
+const DIEM_EPOCH_DURATION_MINS = 1440;
+
+const daysInUtcMonth = (year: number, monthOneBased: number): number => {
+  switch (monthOneBased) {
+    case 2: {
+      const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+      return isLeap ? 29 : 28;
+    }
+    case 4:
+    case 6:
+    case 9:
+    case 11: {
+      return 30;
+    }
+    default: {
+      return 31;
+    }
+  }
+};
+
+const monthBoundary = (
+  anchor: DateTime.DateTime.Parts,
+  monthOffset: number
+): DateTime.Utc => {
+  const totalMonths = anchor.year * 12 + (anchor.month - 1) + monthOffset;
+  const year = Math.floor(totalMonths / 12);
+  const month = (((totalMonths % 12) + 12) % 12) + 1;
+  const day = Math.min(anchor.day, daysInUtcMonth(year, month));
+
+  return DateTime.makeUnsafe({
+    day,
+    hour: anchor.hour,
+    millisecond: anchor.millisecond,
+    minute: anchor.minute,
+    month,
+    second: anchor.second,
+    year,
+  });
+};
+
+export const computeMonthlyCycleWindow = (
+  anchorIso: string,
+  nowMs: number
+):
+  | { readonly resetsAt: string; readonly windowDurationMins: number }
+  | undefined => {
+  const anchorOpt = DateTime.make(anchorIso);
+  const nowOpt = Number.isFinite(nowMs) ? DateTime.make(nowMs) : Option.none();
+
+  if (Option.isNone(anchorOpt) || Option.isNone(nowOpt)) {
+    return undefined;
+  }
+
+  const anchorParts = DateTime.toPartsUtc(anchorOpt.value);
+  const nowParts = DateTime.toPartsUtc(nowOpt.value);
+
+  let offset =
+    (nowParts.year - anchorParts.year) * 12 +
+    (nowParts.month - anchorParts.month);
+
+  while (
+    DateTime.toEpochMillis(monthBoundary(anchorParts, offset + 1)) <= nowMs
+  ) {
+    offset += 1;
+  }
+
+  while (DateTime.toEpochMillis(monthBoundary(anchorParts, offset)) > nowMs) {
+    offset -= 1;
+  }
+
+  const cycleStart = monthBoundary(anchorParts, offset);
+  const cycleEnd = monthBoundary(anchorParts, offset + 1);
+  const windowDurationMins = Math.round(
+    (DateTime.toEpochMillis(cycleEnd) - DateTime.toEpochMillis(cycleStart)) /
+      MINUTES_PER_MS
+  );
+
+  if (windowDurationMins <= 0) {
+    return undefined;
+  }
+
+  return {
+    resetsAt: DateTime.formatIso(cycleEnd),
+    windowDurationMins,
+  };
+};
+
 const buildBundledWindow = (
   snapshot: VeniceSnapshot,
   bundledCap: number | undefined,
+  bundledResetAnchor: string | undefined,
+  nowMs: number | undefined,
   highWater: HighWaterMarks
 ): T3QuotaWindow | undefined => {
   if (snapshot.bundledCredits <= 0 && bundledCap === undefined) {
@@ -121,14 +213,24 @@ const buildBundledWindow = (
   const usedPercent = computeUsedPercent(snapshot.bundledCredits, denominator);
   const label =
     bundledCap === undefined
-      ? `Bundled credits ($${formatNumber(snapshot.bundledCredits)} left)`
-      : `Bundled credits ($${formatNumber(snapshot.bundledCredits)} / $${formatNumber(bundledCap)} left)`;
+      ? `Bundled credits ($${formatNumber(snapshot.bundledCredits)})`
+      : `Bundled credits ($${formatNumber(snapshot.bundledCredits)} / $${formatNumber(bundledCap)})`;
+  const cycle =
+    bundledResetAnchor === undefined || nowMs === undefined
+      ? undefined
+      : computeMonthlyCycleWindow(bundledResetAnchor, nowMs);
 
   return {
     id: "bundled-credits",
     kind: "monthly",
     label,
     usedPercent,
+    ...(cycle === undefined
+      ? {}
+      : {
+          resetsAt: cycle.resetsAt,
+          windowDurationMins: cycle.windowDurationMins,
+        }),
   };
 };
 
@@ -145,8 +247,8 @@ const buildDiemWindow = (
   const usedPercent = computeUsedPercent(snapshot.diem, denominator);
   const label =
     diemCap === undefined
-      ? `DIEM epoch (${formatNumber(snapshot.diem)} left)`
-      : `DIEM epoch (${formatNumber(snapshot.diem)} / ${formatNumber(diemCap)} left)`;
+      ? `DIEM epoch (${formatNumber(snapshot.diem)})`
+      : `DIEM epoch (${formatNumber(snapshot.diem)} / ${formatNumber(diemCap)})`;
 
   return {
     id: "diem-epoch",
@@ -155,7 +257,10 @@ const buildDiemWindow = (
     usedPercent,
     ...(snapshot.nextEpochBegins === undefined
       ? {}
-      : { resetsAt: snapshot.nextEpochBegins }),
+      : {
+          resetsAt: snapshot.nextEpochBegins,
+          windowDurationMins: DIEM_EPOCH_DURATION_MINS,
+        }),
   };
 };
 
@@ -176,8 +281,8 @@ const buildUsdWindow = (
   const usedPercent = computeUsedPercent(snapshot.usd, denominator);
   const label =
     usdCap === undefined
-      ? `USD balance ($${formatNumber(snapshot.usd)} left)`
-      : `USD balance ($${formatNumber(snapshot.usd)} / $${formatNumber(usdCap)} left)`;
+      ? `USD balance ($${formatNumber(snapshot.usd)})`
+      : `USD balance ($${formatNumber(snapshot.usd)} / $${formatNumber(usdCap)})`;
 
   return {
     id: "usd-balance",
@@ -190,12 +295,15 @@ const buildUsdWindow = (
 export const computeT3Quota = (
   snapshot: VeniceSnapshot,
   config: QuotaPolicyConfig,
-  highWater: HighWaterMarks
+  highWater: HighWaterMarks,
+  nowMs?: number
 ): T3QuotaResponse => {
   const windows: T3QuotaWindow[] = [];
   const bundledWindow = buildBundledWindow(
     snapshot,
     optionalPositive(config.bundledCreditsCap),
+    config.bundledResetAnchor,
+    nowMs,
     highWater
   );
   const diemWindow = buildDiemWindow(
@@ -226,7 +334,7 @@ export const computeT3Quota = (
     windows.push({
       id: "earned-credits",
       kind: "other",
-      label: `Earned credits ($${formatNumber(snapshot.earnedCredits)} left)`,
+      label: `Earned credits ($${formatNumber(snapshot.earnedCredits)})`,
       usedPercent: 0,
     });
   }
@@ -242,7 +350,7 @@ export const computeT3Quota = (
     windows.push({
       id: "balance",
       kind: "other",
-      label: "No active balance ($0.00 left)",
+      label: "No active balance ($0.00)",
       usedPercent: 100,
     });
   }

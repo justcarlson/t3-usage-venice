@@ -181,7 +181,8 @@ export const quotaCacheMachine = setupEffect({
           const cachedResponse = computeT3Quota(
             event.output.snapshot,
             context.policy,
-            highWater
+            highWater,
+            event.output.fetchedAtMs
           );
 
           return {

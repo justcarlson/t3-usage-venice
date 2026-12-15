@@ -21,6 +21,7 @@ export {
 } from "./ports.js";
 
 export {
+  computeMonthlyCycleWindow,
   computeT3Quota,
   normalizeVeniceSnapshot,
   updateHighWaterMarks,
