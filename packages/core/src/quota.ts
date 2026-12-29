@@ -2,6 +2,7 @@ import { DateTime, Option } from "effect";
 
 import type {
   HighWaterMarks,
+  MeteredSnapshotResponse,
   QuotaPolicyConfig,
   T3QuotaAccount,
   T3QuotaResponse,
@@ -154,7 +155,11 @@ export const computeMonthlyCycleWindow = (
   anchorIso: string,
   nowMs: number
 ):
-  | { readonly resetsAt: string; readonly windowDurationMins: number }
+  | {
+      readonly cycleStart: string;
+      readonly resetsAt: string;
+      readonly windowDurationMins: number;
+    }
   | undefined => {
   const anchorOpt = DateTime.make(anchorIso);
   const nowOpt = Number.isFinite(nowMs) ? DateTime.make(nowMs) : Option.none();
@@ -192,8 +197,67 @@ export const computeMonthlyCycleWindow = (
   }
 
   return {
+    cycleStart: DateTime.formatIso(cycleStart),
     resetsAt: DateTime.formatIso(cycleEnd),
     windowDurationMins,
+  };
+};
+
+export const parseBundledResetAnchor = (value: string) => {
+  // Check the calendar date before converting offsets to UTC. DateTime.make
+  // otherwise normalizes impossible days such as February 31 into March.
+  const date = value.slice(0, 10);
+  const day = DateTime.make(date);
+  if (Option.isNone(day) || DateTime.formatIsoDateUtc(day.value) !== date) {
+    return Option.none<DateTime.Utc>();
+  }
+
+  return DateTime.make(value);
+};
+
+interface MeteredPolicy {
+  readonly anchor: string;
+  readonly cap: number;
+}
+
+export const getMeteredPolicy = (
+  policy: QuotaPolicyConfig
+): MeteredPolicy | undefined => {
+  const cap = optionalPositive(policy.bundledCreditsCap);
+  const anchor = policy.bundledResetAnchor?.trim();
+
+  if (
+    cap === undefined ||
+    anchor === undefined ||
+    Option.isNone(parseBundledResetAnchor(anchor))
+  ) {
+    return undefined;
+  }
+
+  return { anchor, cap };
+};
+
+export const computeMeteredSnapshot = (
+  snapshot: VeniceSnapshot,
+  cachedAtMs: number,
+  policy: MeteredPolicy
+): MeteredSnapshotResponse | undefined => {
+  const cycle = computeMonthlyCycleWindow(policy.anchor, cachedAtMs);
+
+  if (cycle === undefined) {
+    return undefined;
+  }
+
+  return {
+    schema: "jstack.metered-snapshot/1",
+    source: "venice",
+    observed_at: DateTime.formatIso(DateTime.makeUnsafe(cachedAtMs)),
+    access_permitted: snapshot.accessPermitted,
+    cycle_start: cycle.cycleStart,
+    cycle_reset: cycle.resetsAt,
+    cycle_allocation_usd: formatNumber(policy.cap),
+    remaining_usd: formatNumber(snapshot.bundledCredits),
+    pending_debits_usd: "0.00",
   };
 };
 

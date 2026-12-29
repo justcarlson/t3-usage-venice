@@ -1,4 +1,4 @@
-import { ConfigError } from "@t3-usage-venice/core";
+import { ConfigError, parseBundledResetAnchor } from "@t3-usage-venice/core";
 import type { QuotaPolicyConfig } from "@t3-usage-venice/core";
 import { Config, DateTime, Effect, FileSystem, Option, Redacted } from "effect";
 
@@ -48,15 +48,16 @@ const optionalEnvPositiveNumber = Effect.fnUntraced(
   }
 );
 
-const optionalEnvIsoTimestamp = Effect.fnUntraced(
-  function* optionalEnvIsoTimestamp(name: string) {
+const optionalBundledResetAnchor = Effect.fnUntraced(
+  function* optionalBundledResetAnchor() {
+    const name = "VENICE_BUNDLED_RESET_ANCHOR";
     const raw = yield* optionalEnvString(name);
 
     if (raw === undefined) {
       return;
     }
 
-    const parsed = DateTime.make(raw);
+    const parsed = parseBundledResetAnchor(raw);
 
     if (Option.isNone(parsed)) {
       return yield* new ConfigError({
@@ -222,9 +223,7 @@ export const loadRuntimeConfig = Effect.fn("config.loadRuntimeConfig")(
     const bundledCreditsCap = yield* optionalEnvPositiveNumber(
       "VENICE_BUNDLED_CREDITS_CAP"
     );
-    const bundledResetAnchor = yield* optionalEnvIsoTimestamp(
-      "VENICE_BUNDLED_RESET_ANCHOR"
-    );
+    const bundledResetAnchor = yield* optionalBundledResetAnchor();
     const diemCap = yield* optionalEnvPositiveNumber("VENICE_DIEM_CAP");
     const usdCap = yield* optionalEnvPositiveNumber("VENICE_USD_CAP");
 

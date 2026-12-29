@@ -4,6 +4,7 @@ export { fetchQuotaCapability, fetchQuotaContract } from "./contracts.js";
 
 export {
   ConfigError,
+  MeteredSnapshotPolicyError,
   QuotaFailureSchema,
   VeniceAuthError,
   VeniceDecodeError,
@@ -24,11 +25,13 @@ export {
   computeMonthlyCycleWindow,
   computeT3Quota,
   normalizeVeniceSnapshot,
+  parseBundledResetAnchor,
   updateHighWaterMarks,
 } from "./quota.js";
 
 export {
   EMPTY_HIGH_WATER_MARKS,
+  MeteredSnapshotResponseSchema,
   T3QuotaAccountSchema,
   T3QuotaResponseSchema,
   T3QuotaWindowSchema,
@@ -41,6 +44,7 @@ export {
   VeniceRateLimitsResponseSchema,
   VeniceSnapshotSchema,
   type HighWaterMarks,
+  type MeteredSnapshotResponse,
   type QuotaPolicyConfig,
   type T3QuotaAccount,
   type T3QuotaResponse,

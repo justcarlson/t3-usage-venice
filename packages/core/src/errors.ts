@@ -30,6 +30,11 @@ export class ConfigError extends Schema.TaggedError<ConfigError>()(
   }
 ) {}
 
+export class MeteredSnapshotPolicyError extends Schema.TaggedError<
+  MeteredSnapshotPolicyError,
+  { readonly brand: unique symbol }
+>()("MeteredSnapshotPolicyError", {}) {}
+
 export const QuotaFailureSchema = Schema.Union([
   VeniceAuthError,
   VeniceRequestError,

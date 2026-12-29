@@ -9,9 +9,18 @@ import {
 import { Cause, Clock, Effect, Layer, Schema } from "effect";
 
 import type { QuotaFailure } from "./errors.js";
-import { QuotaFailureSchema, VeniceRequestError } from "./errors.js";
+import {
+  MeteredSnapshotPolicyError,
+  QuotaFailureSchema,
+  VeniceRequestError,
+} from "./errors.js";
 import { QuotaCache, VeniceClient } from "./ports.js";
-import { computeT3Quota, updateHighWaterMarks } from "./quota.js";
+import {
+  computeMeteredSnapshot,
+  computeT3Quota,
+  getMeteredPolicy,
+  updateHighWaterMarks,
+} from "./quota.js";
 import type { QuotaPolicyConfig } from "./schema.js";
 import {
   EMPTY_HIGH_WATER_MARKS,
@@ -29,6 +38,7 @@ const FetchOutputSchema = Schema.Struct({
 const QuotaMachineContextSchema = Schema.Struct({
   cachedAtMs: Schema.NullOr(Schema.Finite),
   cachedResponse: Schema.NullOr(T3QuotaResponseSchema),
+  cachedSnapshot: Schema.NullOr(VeniceSnapshotSchema),
   completedGeneration: Schema.Finite,
   highWater: HighWaterMarksSchema,
   lastError: Schema.NullOr(QuotaFailureSchema),
@@ -52,10 +62,17 @@ const fetchVenice = createEffectLogic({
   },
 });
 
-const isFresh = (context: QuotaMachineContext, nowMs: number): boolean =>
+const METERED_MAX_AGE_MS = 30_000;
+
+const isFresh = (
+  context: QuotaMachineContext,
+  nowMs: number,
+  maxAgeMs = context.policy.cacheTtlMs
+): boolean =>
   context.cachedResponse !== null &&
+  context.cachedSnapshot !== null &&
   context.cachedAtMs !== null &&
-  nowMs - context.cachedAtMs < context.policy.cacheTtlMs;
+  nowMs - context.cachedAtMs < Math.min(context.policy.cacheTtlMs, maxAgeMs);
 
 const isQuotaFailure = Schema.is(QuotaFailureSchema);
 
@@ -89,6 +106,7 @@ export const quotaCacheMachine = setupEffect({
     events: {
       REQUEST: Schema.Struct({
         generation: Schema.Finite,
+        maxAgeMs: Schema.optional(Schema.Finite),
         nowMs: Schema.Finite,
       }),
     },
@@ -98,6 +116,7 @@ export const quotaCacheMachine = setupEffect({
   context: ({ input }) => ({
     cachedAtMs: null,
     cachedResponse: null,
+    cachedSnapshot: null,
     completedGeneration: 0,
     highWater: EMPTY_HIGH_WATER_MARKS,
     lastError: null,
@@ -141,7 +160,7 @@ export const quotaCacheMachine = setupEffect({
     ready: {
       on: {
         REQUEST: ({ context, event }) => {
-          if (isFresh(context, event.nowMs)) {
+          if (isFresh(context, event.nowMs, event.maxAgeMs)) {
             return {
               context: {
                 ...context,
@@ -190,6 +209,7 @@ export const quotaCacheMachine = setupEffect({
               ...context,
               cachedAtMs: event.output.fetchedAtMs,
               cachedResponse,
+              cachedSnapshot: event.output.snapshot,
               completedGeneration: context.targetGeneration,
               highWater,
               lastError: null,
@@ -219,16 +239,17 @@ export const QuotaCacheLive = (policy: QuotaPolicyConfig) =>
         input: policy,
       });
 
-      const getQuota = Effect.fn("QuotaCache.getQuota")(function* fetchQuota() {
+      const readCache = Effect.fnUntraced(function* readCache(
+        maxAgeMs?: number
+      ) {
         const nowMs = yield* Clock.currentTimeMillis;
         const current = actor.getSnapshot();
 
         if (
           current.matches("ready") &&
-          isFresh(current.context, nowMs) &&
-          current.context.cachedResponse !== null
+          isFresh(current.context, nowMs, maxAgeMs)
         ) {
-          return current.context.cachedResponse;
+          return { context: current.context, nowMs };
         }
 
         const expectedGeneration = current.matches("refreshing")
@@ -238,6 +259,7 @@ export const QuotaCacheLive = (policy: QuotaPolicyConfig) =>
         if (!current.matches("refreshing")) {
           yield* send(actor, {
             generation: expectedGeneration,
+            maxAgeMs,
             nowMs,
             type: "REQUEST",
           }).pipe(
@@ -266,33 +288,65 @@ export const QuotaCacheLive = (policy: QuotaPolicyConfig) =>
           )
         );
 
-        if (
-          settled.matches("ready") &&
-          settled.context.cachedResponse !== null
-        ) {
-          return settled.context.cachedResponse;
-        }
-
-        const failure =
-          settled.context.lastError ??
-          new VeniceRequestError({
-            message: "Unable to read Venice usage limits.",
-          });
-
-        const isAuthFailure = failure._tag === "VeniceAuthError";
-        const canServeStale =
-          !isAuthFailure &&
-          settled.context.cachedResponse !== null &&
-          settled.context.cachedAtMs !== null &&
-          nowMs - settled.context.cachedAtMs <= policy.staleMaxAgeMs;
-
-        if (canServeStale && settled.context.cachedResponse !== null) {
-          return settled.context.cachedResponse;
-        }
-
-        return yield* failure;
+        return { context: settled.context, nowMs };
       });
 
-      return QuotaCache.of({ getQuota: getQuota() });
+      const getQuota = Effect.fn("QuotaCache.getQuota")(function* fetchQuota() {
+        const { context, nowMs } = yield* readCache();
+        const { cachedAtMs, cachedResponse, lastError } = context;
+
+        const canServeStale =
+          lastError?._tag !== "VeniceAuthError" &&
+          cachedAtMs !== null &&
+          nowMs - cachedAtMs <= policy.staleMaxAgeMs;
+
+        if (cachedResponse !== null && (lastError === null || canServeStale)) {
+          return cachedResponse;
+        }
+
+        return yield* (
+          lastError ??
+          new VeniceRequestError({
+            message: "Unable to read Venice usage limits.",
+          })
+        );
+      });
+
+      const meteredPolicy = getMeteredPolicy(policy);
+      const getMeteredSnapshot = Effect.fn("QuotaCache.getMeteredSnapshot")(
+        function* fetchMeteredSnapshot() {
+          if (meteredPolicy === undefined) {
+            return yield* new MeteredSnapshotPolicyError();
+          }
+
+          const { context } = yield* readCache(METERED_MAX_AGE_MS);
+          const { cachedAtMs, cachedSnapshot, lastError } = context;
+
+          if (lastError !== null) {
+            return yield* lastError;
+          }
+          if (cachedSnapshot === null || cachedAtMs === null) {
+            return yield* new VeniceRequestError({
+              message: "Unable to read Venice snapshot.",
+            });
+          }
+
+          const response = computeMeteredSnapshot(
+            cachedSnapshot,
+            cachedAtMs,
+            meteredPolicy
+          );
+          if (response === undefined) {
+            return yield* new MeteredSnapshotPolicyError();
+          }
+
+          return response;
+        }
+      );
+
+      return QuotaCache.of({
+        getMeteredSnapshot: getMeteredSnapshot(),
+        getQuota: getQuota(),
+      });
     })
   );
