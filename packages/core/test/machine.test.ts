@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Duration, Effect, Layer } from "effect";
+import { DateTime, Duration, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 
 import {
@@ -28,6 +28,65 @@ const snapshotWith = (bundledCredits: number): VeniceSnapshot => ({
 });
 
 describe("QuotaCacheLive (XState 6 lifecycle)", () => {
+  it.effect.each([
+    { cacheTtlMs: 60_000, refreshAtMs: 30_000 },
+    { cacheTtlMs: 10_000, refreshAtMs: 10_000 },
+  ])(
+    "keeps the fetch time and cycle until the metered reading expires at $refreshAtMs ms",
+    ({ cacheTtlMs, refreshAtMs }) => {
+      let reads = 0;
+      const cacheLayer = QuotaCacheLive({
+        ...policy,
+        bundledResetAnchor: "2026-01-14T01:15:00Z",
+        cacheTtlMs,
+      }).pipe(
+        Layer.provide(
+          Layer.succeed(VeniceClient, {
+            fetchSnapshot: Effect.sync(() => {
+              reads += 1;
+              return reads === 1
+                ? { ...snapshotWith(0), accessPermitted: false }
+                : snapshotWith(200);
+            }),
+          })
+        )
+      );
+
+      return Effect.gen(function* testMeteredCache() {
+        const cache = yield* QuotaCache;
+        const observedAt = "2026-12-14T01:14:59.123Z";
+        const fetchedAt = DateTime.makeUnsafe(observedAt);
+        yield* TestClock.setTime(DateTime.toEpochMillis(fetchedAt));
+        yield* cache.getQuota;
+        yield* TestClock.adjust(refreshAtMs - 1);
+
+        const cached = yield* cache.getMeteredSnapshot;
+        expect(cached.observed_at).toBe(observedAt);
+        expect(cached.cycle_start).toBe("2026-11-14T01:15:00.000Z");
+        expect(cached.cycle_reset).toBe("2026-12-14T01:15:00.000Z");
+        expect(cached.access_permitted).toBe(false);
+        expect(cached.remaining_usd).toBe("0.00");
+
+        yield* TestClock.adjust(1);
+        const [refreshed, concurrent] = yield* Effect.all(
+          [cache.getMeteredSnapshot, cache.getMeteredSnapshot],
+          { concurrency: "unbounded" }
+        );
+        expect(concurrent).toEqual(refreshed);
+        expect(reads).toBe(2);
+        expect(refreshed.access_permitted).toBe(true);
+        expect(refreshed.remaining_usd).toBe("200.00");
+        expect(refreshed.observed_at).toBe(
+          DateTime.formatIso(
+            DateTime.add(fetchedAt, { milliseconds: refreshAtMs })
+          )
+        );
+        expect(refreshed.cycle_start).toBe(cached.cycle_reset);
+        expect(refreshed.cycle_reset).toBe("2027-01-14T01:15:00.000Z");
+      }).pipe(Effect.provide(cacheLayer));
+    }
+  );
+
   it.effect("caches responses within TTL and refreshes after TTL expires", () =>
     Effect.gen(function* testTtlCache() {
       let calls = 0;

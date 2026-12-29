@@ -2,11 +2,17 @@
 import { createServer } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
+import type {
+  MeteredSnapshotPolicyError,
+  QuotaFailure,
+} from "@t3-usage-venice/core";
 import {
+  MeteredSnapshotResponseSchema,
   QuotaCache,
   T3QuotaResponseSchema,
   verifyBearerToken,
 } from "@t3-usage-venice/core";
+import type { Schema } from "effect";
 import { Effect, Layer, Redacted } from "effect";
 import type { HttpServerRequest } from "effect/http";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -20,8 +26,6 @@ const jsonHeaders = {
   "cache-control": "no-store",
 } as const;
 
-const respondT3Quota = HttpServerResponse.schemaJson(T3QuotaResponseSchema);
-
 const healthHandler = Effect.fn("server.healthz")(function* handleHealth() {
   return yield* HttpServerResponse.json(
     { status: "ok" },
@@ -29,8 +33,14 @@ const healthHandler = Effect.fn("server.healthz")(function* handleHealth() {
   ).pipe(Effect.orDie);
 });
 
-const makeQuotaHandler = (authToken: Redacted.Redacted | undefined) =>
-  Effect.fn("server.quota")(function* handleQuotaRequest(
+const makeQuotaHandler = <A>(
+  authToken: Redacted.Redacted | undefined,
+  read: Effect.Effect<A, QuotaFailure | MeteredSnapshotPolicyError, QuotaCache>,
+  schema: Schema.Codec<A>
+) => {
+  const respond = HttpServerResponse.schemaJson(schema);
+
+  return Effect.fn("server.quota")(function* handleQuotaRequest(
     request: HttpServerRequest.HttpServerRequest
   ) {
     const authHeader = request.headers.authorization;
@@ -51,10 +61,16 @@ const makeQuotaHandler = (authToken: Redacted.Redacted | undefined) =>
       ).pipe(Effect.orDie);
     }
 
-    const cache = yield* QuotaCache;
-    const result = yield* Effect.result(cache.getQuota);
+    const result = yield* Effect.result(read);
 
     if (result._tag === "Failure") {
+      if (result.failure._tag === "MeteredSnapshotPolicyError") {
+        return yield* HttpServerResponse.json(
+          { error: "Metered snapshot policy incomplete" },
+          { headers: jsonHeaders, status: 503 }
+        ).pipe(Effect.orDie);
+      }
+
       yield* Effect.logWarning("Venice quota fetch failed", {
         errorTag: result.failure._tag,
       });
@@ -65,22 +81,36 @@ const makeQuotaHandler = (authToken: Redacted.Redacted | undefined) =>
       ).pipe(Effect.orDie);
     }
 
-    return yield* respondT3Quota(result.success, {
+    return yield* respond(result.success, {
       headers: jsonHeaders,
       status: 200,
     }).pipe(Effect.orDie);
   });
+};
 
 export const QuotaRoutesLayer = (options: QuotaServerOptions) => {
-  const quotaHandler = makeQuotaHandler(options.authToken);
+  const quotaHandler = makeQuotaHandler(
+    options.authToken,
+    QuotaCache.use((cache) => cache.getQuota),
+    T3QuotaResponseSchema
+  );
+  const snapshotHandler = makeQuotaHandler(
+    options.authToken,
+    QuotaCache.use((cache) => cache.getMeteredSnapshot),
+    MeteredSnapshotResponseSchema
+  );
   const path = options.quotaPath;
   const routes = [
     HttpRouter.route("GET", "/healthz", healthHandler()),
-    HttpRouter.route("GET", path, quotaHandler),
+    HttpRouter.route("GET", "/", quotaHandler),
+    HttpRouter.route("GET", "/snapshot", snapshotHandler),
   ];
 
   if (path !== "/") {
-    routes.push(HttpRouter.route("GET", "/", quotaHandler));
+    routes.push(
+      HttpRouter.route("GET", path, quotaHandler),
+      HttpRouter.route("GET", `${path}/snapshot`, snapshotHandler)
+    );
   }
 
   return HttpRouter.addAll(routes);

@@ -188,6 +188,7 @@ describe("computeT3Quota", () => {
         Date.parse("2026-02-15T00:00:00Z")
       )
     ).toEqual({
+      cycleStart: "2026-01-31T06:30:00.000Z",
       resetsAt: "2026-02-28T06:30:00.000Z",
       windowDurationMins: 28 * 1440,
     });
@@ -198,6 +199,7 @@ describe("computeT3Quota", () => {
         Date.parse("2026-02-28T06:30:00Z")
       )
     ).toEqual({
+      cycleStart: "2026-02-28T06:30:00.000Z",
       resetsAt: "2026-03-31T06:30:00.000Z",
       windowDurationMins: 31 * 1440,
     });
@@ -208,6 +210,7 @@ describe("computeT3Quota", () => {
         Date.parse("2026-04-20T00:00:00Z")
       )
     ).toEqual({
+      cycleStart: "2026-04-15T00:00:00.000Z",
       resetsAt: "2026-05-15T00:00:00.000Z",
       windowDurationMins: 30 * 1440,
     });

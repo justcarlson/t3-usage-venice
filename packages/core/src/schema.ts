@@ -99,6 +99,24 @@ export const T3QuotaResponseSchema = Schema.Struct({
 
 export type T3QuotaResponse = Schema.Schema.Type<typeof T3QuotaResponseSchema>;
 
+const UsdAmount = Schema.String.check(Schema.isPattern(/^\d+\.\d{2}$/));
+
+export const MeteredSnapshotResponseSchema = Schema.Struct({
+  schema: Schema.Literal("jstack.metered-snapshot/1"),
+  source: Schema.Literal("venice"),
+  observed_at: Schema.NonEmptyString,
+  access_permitted: Schema.Boolean,
+  cycle_start: Schema.NonEmptyString,
+  cycle_reset: Schema.NonEmptyString,
+  cycle_allocation_usd: UsdAmount,
+  remaining_usd: UsdAmount,
+  pending_debits_usd: Schema.Literal("0.00"),
+});
+
+export type MeteredSnapshotResponse = Schema.Schema.Type<
+  typeof MeteredSnapshotResponseSchema
+>;
+
 export const QuotaPolicyConfigSchema = Schema.Struct({
   accountId: Schema.String,
   accountLabel: Schema.String,

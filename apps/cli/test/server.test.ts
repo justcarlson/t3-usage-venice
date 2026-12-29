@@ -4,6 +4,7 @@ import type { QuotaPolicyConfig } from "@t3-usage-venice/core";
 import { QuotaCacheLive, T3QuotaResponseSchema } from "@t3-usage-venice/core";
 import {
   ConfigProvider,
+  DateTime,
   Effect,
   FileSystem,
   Layer,
@@ -17,6 +18,7 @@ import {
   HttpClientResponse,
   HttpRouter,
 } from "effect/http";
+import { TestClock } from "effect/testing";
 
 import { loadRuntimeConfig } from "../src/adapters/config.js";
 import { VeniceHttpClientLive } from "../src/adapters/venice-http.js";
@@ -28,6 +30,7 @@ const policy: QuotaPolicyConfig = {
   accountId: "venice",
   accountLabel: "Venice AI",
   bundledCreditsCap: 225,
+  bundledResetAnchor: "2026-01-14T01:15:00Z",
   cacheTtlMs: 60_000,
   providerInstanceId: "opencode",
   staleMaxAgeMs: 600_000,
@@ -50,15 +53,24 @@ const makeStubVeniceClient = (
 
 const makeTestServerLayer = (
   stubClient: Layer.Layer<HttpClient.HttpClient>,
-  authToken?: string,
-  timeoutMs?: number
+  {
+    authToken,
+    timeoutMs,
+    quotaPolicy = policy,
+  }: {
+    readonly authToken?: string;
+    readonly timeoutMs?: number;
+    readonly quotaPolicy?: QuotaPolicyConfig;
+  } = {}
 ) => {
   const veniceLayer = VeniceHttpClientLive({
     apiKey: Redacted.make("venice-live-secret-not-leaked"),
     baseUrl: "https://api.venice.test/api/v1",
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   }).pipe(Layer.provide(stubClient));
-  const cacheLayer = QuotaCacheLive(policy).pipe(Layer.provide(veniceLayer));
+  const cacheLayer = QuotaCacheLive(quotaPolicy).pipe(
+    Layer.provide(veniceLayer)
+  );
   const serverRoutes = HttpRouter.serve(
     QuotaRoutesLayer({
       ...(authToken === undefined
@@ -72,6 +84,127 @@ const makeTestServerLayer = (
 };
 
 describe("HTTP quota server", () => {
+  it.effect(
+    "protects both snapshot paths and preserves the observed reading",
+    () =>
+      Effect.gen(function* testMeteredRoutes() {
+        const client = yield* HttpClient.HttpClient;
+        const observedAt = "2026-12-29T03:14:27.123Z";
+        yield* TestClock.setTime(
+          DateTime.toEpochMillis(DateTime.makeUnsafe(observedAt))
+        );
+
+        for (const path of ["/snapshot", "/usage/venice/snapshot"]) {
+          const missing = yield* client.get(path);
+          const wrong = yield* client.execute(
+            HttpClientRequest.get(path).pipe(
+              HttpClientRequest.bearerToken("wrong")
+            )
+          );
+          for (const denied of [missing, wrong]) {
+            expect(denied.status).toBe(401);
+            expect(denied.headers["www-authenticate"]).toBe("Bearer");
+            expect(denied.headers["cache-control"]).toBe("no-store");
+          }
+
+          const response = yield* client.execute(
+            HttpClientRequest.get(path).pipe(
+              HttpClientRequest.bearerToken("client")
+            )
+          );
+          expect(response.status).toBe(200);
+          expect(response.headers["cache-control"]).toBe("no-store");
+          expect(yield* response.json).toEqual({
+            schema: "jstack.metered-snapshot/1",
+            source: "venice",
+            observed_at: observedAt,
+            access_permitted: true,
+            cycle_start: "2026-12-14T01:15:00.000Z",
+            cycle_reset: "2027-01-14T01:15:00.000Z",
+            cycle_allocation_usd: "225.00",
+            remaining_usd: "114.02",
+            pending_debits_usd: "0.00",
+          });
+          yield* TestClock.adjust(1000);
+        }
+      }).pipe(
+        Effect.provide(
+          makeTestServerLayer(
+            makeStubVeniceClient(() =>
+              Response.json({
+                data: {
+                  accessPermitted: true,
+                  balances: { BUNDLED_CREDITS: 114.016 },
+                },
+              })
+            ),
+            { authToken: "client" }
+          )
+        )
+      )
+  );
+
+  it.effect(
+    "allows stale display quota but rejects stale metered snapshots",
+    () =>
+      Effect.gen(function* testMeteredOutage() {
+        let offline = false;
+        const stub = makeStubVeniceClient(() =>
+          offline
+            ? new Response(null, { status: 500 })
+            : Response.json({
+                data: {
+                  accessPermitted: true,
+                  balances: { BUNDLED_CREDITS: 180 },
+                },
+              })
+        );
+
+        return yield* Effect.gen(function* runOutageChecks() {
+          const client = yield* HttpClient.HttpClient;
+          const initial = yield* client.get("/usage/venice");
+          expect(initial.status).toBe(200);
+          offline = true;
+          yield* TestClock.adjust(60_000);
+
+          const stale = yield* client.get("/usage/venice");
+          expect(stale.status).toBe(200);
+          expect(yield* stale.json).toEqual(yield* initial.json);
+          const snapshot = yield* client.get("/snapshot");
+          expect(snapshot.status).toBe(502);
+          expect(snapshot.headers["cache-control"]).toBe("no-store");
+          expect(yield* snapshot.json).toEqual({
+            error: "Upstream Venice quota unavailable",
+          });
+        }).pipe(Effect.provide(makeTestServerLayer(stub)));
+      })
+  );
+
+  it.effect.each([
+    { bundledCreditsCap: undefined },
+    { bundledCreditsCap: 0 },
+    { bundledResetAnchor: undefined },
+    { bundledResetAnchor: "invalid" },
+    { bundledResetAnchor: "2026-02-31T01:15:00Z" },
+  ])("rejects incomplete metered policy before fetching %#", (overrides) =>
+    Effect.gen(function* testIncompletePolicy() {
+      const client = yield* HttpClient.HttpClient;
+      const response = yield* client.get("/snapshot");
+      expect(response.status).toBe(503);
+      expect(response.headers["cache-control"]).toBe("no-store");
+      expect(yield* response.json).toEqual({
+        error: "Metered snapshot policy incomplete",
+      });
+    }).pipe(
+      Effect.provide(
+        makeTestServerLayer(
+          makeStubVeniceClient(() => new Response(null, { status: 500 })),
+          { quotaPolicy: { ...policy, ...overrides } }
+        )
+      )
+    )
+  );
+
   it.effect("enforces bearer auth and serves valid T3 HTTP quota JSON", () =>
     Effect.gen(function* testAuthAndQuota() {
       const seenAuth: string[] = [];
@@ -101,7 +234,9 @@ describe("HTTP quota server", () => {
         return new Response("not found", { status: 404 });
       });
 
-      const serverLayer = makeTestServerLayer(stub, "client-bearer-token");
+      const serverLayer = makeTestServerLayer(stub, {
+        authToken: "client-bearer-token",
+      });
 
       return yield* Effect.gen(function* runHttpChecks() {
         const client = yield* HttpClient.HttpClient;
@@ -182,7 +317,7 @@ describe("HTTP quota server", () => {
             { status: 200 }
           );
         });
-        const serverLayer = makeTestServerLayer(stub, undefined, 80);
+        const serverLayer = makeTestServerLayer(stub, { timeoutMs: 80 });
 
         return yield* Effect.gen(function* runStalledBodyChecks() {
           const client = yield* HttpClient.HttpClient;

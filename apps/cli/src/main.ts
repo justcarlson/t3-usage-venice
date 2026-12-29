@@ -71,7 +71,7 @@ const serveCommand = Command.make(
   })
 ).pipe(
   Command.withDescription(
-    "Serve T3 Code HTTP quota JSON over HTTP with XState caching."
+    "Serve T3 Code quotas and metered Venice credit snapshots over HTTP."
   )
 );
 
